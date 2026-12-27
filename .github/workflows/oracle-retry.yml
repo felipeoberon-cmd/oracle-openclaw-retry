@@ -93,14 +93,15 @@ jobs:
           git push
           IP=$(python3 -c 'import json;print(json.load(open("launched.json")).get("publicIp") or "desconhecido")')
           IID=$(python3 -c 'import json;print(json.load(open("launched.json")).get("instanceId") or "")')
-          gh issue create \
-            --repo "${{ github.repository }}" \
-            --title "✅ VM Oracle 'openclaw' criada com sucesso" \
-            --body "A VM foi criada pelo workflow.
+          BODY=$(cat <<EOF
+          A VM foi criada pelo workflow.
 
-- **IP público:** \`$IP\`
-- **Instance OCID:** \`$IID\`
+          - **IP público:** \`$IP\`
+          - **Instance OCID:** \`$IID\`
 
-@${{ github.repository_owner }} — próxima etapa: instalar o OpenClaw na VM via SSH (\`ssh -i ~/.ssh/id_ed25519_oracle_openclaw ubuntu@$IP\`).
+          @${{ github.repository_owner }} — próxima etapa: instalar o OpenClaw na VM via SSH (\`ssh -i ~/.ssh/id_ed25519_oracle_openclaw ubuntu@$IP\`).
 
-O agendamento automático para por aqui: o workflow verifica \`launched.json\` no início e não tenta mais."
+          O agendamento automático para por aqui: o workflow verifica \`launched.json\` no início e não tenta mais.
+          EOF
+          )
+          gh issue create --repo "${{ github.repository }}" --title "✅ VM Oracle 'openclaw' criada com sucesso" --body "$BODY"
