@@ -1,0 +1,106 @@
+name: Oracle VM retry
+
+on:
+  schedule:
+    # A cada 40 minutos (minutos 0 e 40 de cada hora) — UTC
+    - cron: "*/40 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: oracle-vm-retry
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OCI_REGION: sa-saopaulo-1
+      SUPPRESS_LABEL_WARNING: "True"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Já foi criada?
+        id: check
+        run: |
+          if [ -f launched.json ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "VM já registrada em launched.json — nada a fazer."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Instalar OCI CLI
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check oci-cli
+          oci --version
+
+      - name: Configurar credenciais OCI
+        if: steps.check.outputs.skip != 'true'
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$HOME/.oci"
+          chmod 700 "$HOME/.oci"
+          printf '%s\n' "$OCI_PRIVATE_KEY" > "$HOME/.oci/oci_api_key.pem"
+          chmod 600 "$HOME/.oci/oci_api_key.pem"
+          {
+            echo "[DEFAULT]"
+            echo "user=$OCI_USER_OCID"
+            echo "fingerprint=$OCI_FINGERPRINT"
+            echo "tenancy=$OCI_TENANCY_OCID"
+            echo "region=${OCI_REGION:-sa-saopaulo-1}"
+            echo "key_file=$HOME/.oci/oci_api_key.pem"
+          } > "$HOME/.oci/config"
+          chmod 600 "$HOME/.oci/config"
+
+      - name: Tentar criar a VM
+        id: retry
+        if: steps.check.outputs.skip != 'true'
+        env:
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+        run: |
+          chmod +x ./retry-launch.sh
+          ./retry-launch.sh
+          if [ -f launched.json ]; then
+            echo "created=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Registrar resultado e avisar
+        if: steps.check.outputs.skip != 'true' && steps.retry.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add launched.json
+          git commit -m "chore: VM Oracle criada com sucesso ($(date -u +%Y-%m-%dT%H:%MZ))"
+          git push
+          IP=$(python3 -c 'import json;print(json.load(open("launched.json")).get("publicIp") or "desconhecido")')
+          IID=$(python3 -c 'import json;print(json.load(open("launched.json")).get("instanceId") or "")')
+          gh issue create \
+            --repo "${{ github.repository }}" \
+            --title "✅ VM Oracle 'openclaw' criada com sucesso" \
+            --body "A VM foi criada pelo workflow.
+
+- **IP público:** \`$IP\`
+- **Instance OCID:** \`$IID\`
+
+@${{ github.repository_owner }} — próxima etapa: instalar o OpenClaw na VM via SSH (\`ssh -i ~/.ssh/id_ed25519_oracle_openclaw ubuntu@$IP\`).
+
+O agendamento automático para por aqui: o workflow verifica \`launched.json\` no início e não tenta mais."
